@@ -9,9 +9,9 @@ An 18-second, browser-rendered watercolor animation (1920×992, the same ~1.94:1
 |---|---|
 | 0–2s | Plum hairlines draw across a paper grid (from the motion reference's line/dot/block grid) |
 | 2–6s | Cells bloom into translucent Reducto watercolor blocks in waves; vertical washes slide over them to form a plaid |
-| 6–11s | Ramp lime spreads out from the centre as a wet-in-wet front, bleeding through every block |
-| 11–13s | The grid resolves right-to-left into a single plaid composition in Ramp's palette |
-| 12.5–18s | Logos and roles come into focus beside it |
+| 3–7s | The Reducto logo forms in deep plum, sub-block by sub-block, inside the pattern |
+| 7.7–13s | Ramp lime moves across from left to right as a wet front; the Reducto logo dissolves just ahead of it |
+| 9–14s | The Ramp logo forms in deep chartreuse in the front's wake, then the composition settles and holds |
 
 ## Preview / edit
 ES modules need an HTTP server, so `file://` won't work:
@@ -22,8 +22,7 @@ python3 -m http.server 8000   # then open http://localhost:8000
 Space toggles play/pause; drag the scrubber to inspect any moment. `?t=14` opens at a given second.
 
 - Watercolor engine and choreography: `src/shader.js` (timeline constants, palettes, layout at the top)
-- Typography timing: `src/main.js` (`reveals`)
-- Copy and type styles: `index.html`
+- Logo lockups (size, spacing, wordmark font): `src/main.js` (`buildLogos`)
 
 ## Export
 Requires Node, Playwright (Chromium) and ffmpeg.
@@ -39,4 +38,4 @@ Rendering is frame-accurate: each frame is a pure function of time, so it doesn'
 - Reducto mark and plum `#5B0F5C`: `reductoai/parsejudge` on GitHub (`apps/web/public/logos/reducto.svg`)
 - Ramp mark and lime `#F5FF78`: Ramp's official GitHub org avatar, vector-traced (`assets/logos/ramp-mark.svg`).
   If you have the official Ramp SVG, drop it in at that path.
-- Type: Instrument Serif and Inter Tight (OFL, from Google Fonts)
+- Wordmarks are set in Inter Tight SemiBold (OFL) as a stand-in for the official wordmarks
