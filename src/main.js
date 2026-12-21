@@ -51,35 +51,90 @@ function drawArt(t) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
-// ---------------------------------------------------------------- Typography
-const clamp01 = (x) => Math.min(1, Math.max(0, x));
-const easeOut = (x) => 1 - Math.pow(1 - clamp01(x), 3);
-const easeInOut = (x) => { x = clamp01(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
-
-// [selector, start time, duration]
-const reveals = [
-  ['.kicker', 12.55, 1.3],
-  ['.entry-reducto .company', 12.95, 1.3],
-  ['.entry-reducto .role', 13.2, 1.5],
-  ['.entry-ramp .company', 13.85, 1.3],
-  ['.entry-ramp .role', 14.1, 1.5],
-].map(([sel, start, dur]) => ({ el: document.querySelector(sel), start, dur }));
-const divider = document.querySelector('.divider');
-
-function drawType(t) {
-  for (const { el, start, dur } of reveals) {
-    const k = easeOut((t - start) / dur);
-    el.style.opacity = k.toFixed(4);
-    el.style.transform = `translateY(${((1 - k) * 16).toFixed(2)}px)`;
-    el.style.filter = k >= 1 ? 'none' : `blur(${((1 - k) * 7).toFixed(2)}px)`;
-  }
-  const d = easeInOut((t - 13.45) / 1.2);
-  divider.style.transform = `scaleX(${d.toFixed(4)})`;
+// ---------------------------------------------------------------- Logo masks
+// Each logo is drawn white-on-black into a design-space canvas and handed to the shader,
+// which lays it down as watercolor pigment, sub-block by sub-block.
+const MASK_SCALE = 2;
+async function svgPath(url) {
+  const txt = await (await fetch(url)).text();
+  const doc = new DOMParser().parseFromString(txt, 'image/svg+xml');
+  const svg = doc.querySelector('svg');
+  const [vx, vy, vw, vh] = svg.getAttribute('viewBox').split(/[ ,]+/).map(Number);
+  return { path: new Path2D(doc.querySelector('path').getAttribute('d')), vx, vy, vw, vh };
 }
+function drawMark(ctx, m, x, y, h) {
+  const s = h / m.vh;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.translate(-m.vx, -m.vy);
+  ctx.fill(m.path, 'evenodd');
+  ctx.restore();
+  return m.vw * s;
+}
+function maskCanvas(draw) {
+  const c = document.createElement('canvas');
+  c.width = DESIGN_W * MASK_SCALE;
+  c.height = DESIGN_H * MASK_SCALE;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.scale(MASK_SCALE, MASK_SCALE);
+  ctx.fillStyle = '#fff';
+  draw(ctx);
+  return c;
+}
+const CX = DESIGN_W / 2, CY = 136 + 360; // centre of the grid
+function wordmark(ctx, text, size, tracking) {
+  ctx.font = `600 ${size}px "Inter Tight"`;
+  ctx.letterSpacing = `${tracking}px`;
+  ctx.textBaseline = 'alphabetic';
+  return ctx.measureText(text).width;
+}
+async function buildLogos() {
+  await document.fonts.load('600 100px "Inter Tight"');
+  const [rMark, pMark] = await Promise.all([svgPath('assets/logos/reducto-mark.svg'), svgPath('assets/logos/ramp-mark.svg')]);
+
+  // Reducto: mark + "reducto"
+  const reducto = maskCanvas((ctx) => {
+    const size = 190, gap = 40;
+    const tw = wordmark(ctx, 'reducto', size, -7);
+    const mh = size * 0.74, mw = rMark.vw * (mh / rMark.vh);
+    const x0 = CX - (mw + gap + tw) / 2;
+    const base = CY + size * 0.36;
+    drawMark(ctx, rMark, x0, base - mh, mh);
+    ctx.fillText('reducto', x0 + mw + gap, base);
+  });
+  // Ramp: "ramp" + mark
+  const ramp = maskCanvas((ctx) => {
+    const size = 210, gap = 36;
+    const tw = wordmark(ctx, 'ramp', size, -6);
+    const mh = size * 0.74, mw = pMark.vw * (mh / pMark.vh);
+    const x0 = CX - (tw + gap + mw) / 2;
+    const base = CY + size * 0.2;
+    ctx.fillText('ramp', x0, base);
+    drawMark(ctx, pMark, x0 + tw + gap, base - mh, mh);
+  });
+  return { reducto, ramp };
+}
+function uploadMask(unit, canvasEl, name) {
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvasEl);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(gl.getUniformLocation(prog, name), unit);
+}
+const logos = await buildLogos();
+uploadMask(0, logos.reducto, 'uLogoR');
+uploadMask(1, logos.ramp, 'uLogoP');
 
 export function renderAt(t) {
   drawArt(t);
-  drawType(t);
 }
 
 // ---------------------------------------------------------------- Stage fit + preview controls
@@ -127,7 +182,6 @@ if (!EXPORT) {
 
 renderAt(t);
 sync();
-await document.fonts.ready;
 window.renderAt = renderAt;
 window.__meta = { DESIGN_W, DESIGN_H, DURATION, FPS };
 window.__ready = true;
