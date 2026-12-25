@@ -50,7 +50,7 @@ const vec3 P2 = vec3(0.770, 0.840, 0.150); // chartreuse
 const vec3 P3 = vec3(0.180, 0.180, 0.150); // ink
 const vec3 PL = vec3(0.500, 0.620, 0.000); // logo: deep, saturated chartreuse
 
-const vec3 PAPER = vec3(0.965, 0.953, 0.925);
+const vec3 PAPER = vec3(1.0); // pure white ground
 
 // ---------- noise ----------
 float h21(vec2 p) {
@@ -173,8 +173,7 @@ void main() {
   float makeRoom = 1.0 - 0.32 * clamp(max(nearR * deepR, nearP * deepP) * 2.2, 0.0, 1.0);
 
   vec3 col = PAPER;
-  // paper fibres + tooth
-  col *= 0.975 + 0.035 * fbm(p * vec2(0.03, 0.09) + 2.0) + 0.012 * (grain - 0.5);
+  // white ground: texture lives in the pigment (grain, granulation, speckle), not the paper
 
   // ---------------- horizontal cells ----------------
   vec2 gp = (p - G0) / CELL;
@@ -324,10 +323,8 @@ void main() {
     }
   }
 
-  // subtle vignette + dithering
-  vec2 q = p / DESIGN - 0.5;
-  col *= 1.0 - 0.06 * dot(q, q);
-  col += (h21(gl_FragCoord.xy + fract(t) * 91.0) - 0.5) / 255.0;
+  // dithering on pigment only, so empty paper stays pure #FFFFFF
+  if (any(lessThan(col, vec3(0.996)))) col += (h21(gl_FragCoord.xy + fract(t) * 91.0) - 0.5) / 255.0;
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
