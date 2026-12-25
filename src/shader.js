@@ -24,7 +24,7 @@ const vec2  G0   = vec2(96.0, 136.0);   // grid origin
 const vec2  CELL = vec2(72.0, 60.0);    // cell size
 const float COLS = 24.0;
 const float ROWS = 12.0;
-const vec2  FINE = vec2(18.0, 15.0);    // logo squares: each grid cell subdivided 4 x 4
+const vec2  FINE = vec2(24.0, 20.0);    // logo pigment is laid down in 3x3 sub-blocks per cell
 
 // ---------- timeline (seconds) ----------
 const float T_LINES  = 0.25;  // hairlines start drawing
@@ -140,13 +140,31 @@ float washAlpha(float d, float soft, float rimK, float densN) {
   return inside * (0.82 + 0.38 * (densN - 0.5) * 2.0) * (1.0 + rimK * rim);
 }
 
-// ---------- logos: woven from the grid's own sub-cells ----------
-// The logo artwork is only ever read as a *density map*: one averaged sample per sub-cell
-// (mip level ~ one cell). Each sub-cell is then painted as an ordinary watercolor square.
-const float LOD_CELL = 5.0;  // mask is 2x design res; 2^5 = 32 texels ~ one 18px cell
-const float LOD_NEAR = 8.0;  // ~128 design px neighbourhood
-float cellCoverage(sampler2D tex, vec2 c) { return textureLod(tex, c / DESIGN, LOD_CELL).r; }
-float nearCoverage(sampler2D tex, vec2 c) { return textureLod(tex, c / DESIGN, LOD_NEAR).r; }
+// ---------- logos: pigment laid down block by block ----------
+float logoMask(sampler2D tex, vec2 p, vec2 wob) {
+  vec2 uv = (p + wob) / DESIGN;
+  return texture(tex, uv).r;
+}
+// Edge pooling for the logo wash: inside-edge darkening from a cheap blur.
+float logoRim(sampler2D tex, vec2 p, vec2 wob, float m) {
+  float b = 0.0;
+  b += logoMask(tex, p + vec2( 3.0, 0.0), wob);
+  b += logoMask(tex, p + vec2(-3.0, 0.0), wob);
+  b += logoMask(tex, p + vec2(0.0,  3.0), wob);
+  b += logoMask(tex, p + vec2(0.0, -3.0), wob);
+  return clamp((m - b * 0.25) * 2.2, 0.0, 1.0);
+}
+// Grow a sub-block from a thin bar (like the grid's hairlines) to a full block.
+// Returns the block's alpha at p, given the block's reveal amount k in 0..1.
+float subBlock(vec2 p, vec2 fc, float k, float nW) {
+  vec2 center = G0 + (fc + 0.5) * FINE;
+  vec2 hs = vec2(mix(FINE.x * 0.18, FINE.x * 0.5 + 0.8, ease(k * 1.15)),
+                 mix(1.4, FINE.y * 0.5 + 0.8, ease(k)));
+  float d = sdBox(p - center, hs) + (nW - 0.5) * 2.0 * mix(0.6, 1.8, k);
+  float a = 1.0 - ss(-1.0, 1.0, d);
+  float seam = exp(-max(-d, 0.0) / 2.2);   // faint block edges stay visible inside the logo
+  return a * ss(0.0, 0.12, k) * (1.0 + 0.28 * seam);
+}
 
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / uScale;
@@ -166,11 +184,38 @@ void main() {
   float wetFront = exp(-pow(sf / 90.0, 2.0)) * ss(T_SWEEP, T_SWEEP + 0.6, t) * (1.0 - ss(T_DONE - 0.6, T_DONE, t));
   float feather = (vnoise(p * 0.08 + t * 0.6) - 0.5) * wetFront;  // cauliflower bloom at the front
 
-  // ---- how strongly each logo is present around this pixel (grid lightens there as letters deepen) ----
-  float nearR = nearCoverage(uLogoR, p), nearP = nearCoverage(uLogoP, p);
-  float deepR = ease((t - 4.6) / 2.6) * (1.0 - ss(-200.0, 60.0, sf));
-  float deepP = ease((t - (frontTime(p.x) + 1.6)) / 2.6);
-  float makeRoom = 1.0 - 0.32 * clamp(max(nearR * deepR, nearP * deepP) * 2.2, 0.0, 1.0);
+  // ---- logo masks + visibility (computed first so the grid can make room for them) ----
+  vec2 wobL = (vec2(nWob, nWob2) - 0.5) * 3.0;
+  float mR = logoMask(uLogoR, p, wobL);
+  float mP = logoMask(uLogoP, p, wobL);
+  float mAny = max(mR, mP);
+  // logo presence near this pixel (wide blur) so the surrounding blocks lighten a touch
+  float logoNear = 0.0;
+  {
+    vec2 o = vec2(26.0, 22.0);
+    float b = mR + mP;
+    b += logoMask(uLogoR, p + o, wobL) + logoMask(uLogoP, p + o, wobL);
+    b += logoMask(uLogoR, p - o, wobL) + logoMask(uLogoP, p - o, wobL);
+    b += logoMask(uLogoR, p + vec2(o.x, -o.y), wobL) + logoMask(uLogoP, p + vec2(o.x, -o.y), wobL);
+    b += logoMask(uLogoR, p - vec2(o.x, -o.y), wobL) + logoMask(uLogoP, p - vec2(o.x, -o.y), wobL);
+    logoNear = clamp(b / 5.0, 0.0, 1.0);
+  }
+
+  // Sub-block reveal: each FINE cell of the logo materialises on its own schedule,
+  // in loose clusters, so the mark accumulates out of the grid.
+  vec2 fc = floor((p - G0) / FINE);
+  float r1 = h21(fc * 1.31 + 5.0);
+  float order = 0.55 * r1 + 0.45 * vnoise(fc * 0.21 + 2.0);
+  // Reducto: forms during the first bloom, then dissolves block by block just ahead of the front
+  float kR = ease((t - (T_LOGO_R + order * 2.6)) / 1.1);
+  float cellX = G0.x + (fc.x + 0.5) * FINE.x;
+  float tGone = frontTime(cellX) - 0.9 + r1 * 0.5;
+  kR *= 1.0 - ease((t - tGone) / 0.9);
+  // Ramp: forms in the wake of the front, left to right
+  float kP = ease((t - (frontTime(cellX) + 0.7 + order * 2.2)) / 1.2);
+
+  float logoVisR = mR * kR, logoVisP = mP * kP;
+  float makeRoom = 1.0 - 0.30 * clamp(logoNear * max(kR, kP) * 1.4, 0.0, 1.0);
 
   vec3 col = PAPER;
   // white ground: texture lives in the pigment (grain, granulation, speckle), not the paper
@@ -266,61 +311,21 @@ void main() {
     col *= mix(vec3(1.0), rc, a * (1.0 - prog)) * mix(vec3(1.0), pc, a * prog);
   }
 
-  // ---------------- woven sub-cells: logo + decoys ----------------
-  // Every square here is a grid sub-cell. Logo squares start as pale as the scattered decoys
-  // around them, then individually deepen and saturate until the letters become legible.
-  vec2 fBase = floor((p - G0) / FINE);
-  for (int dy = -1; dy <= 1; dy++) {
-    for (int dx = -1; dx <= 1; dx++) {
-      vec2 fc = fBase + vec2(dx, dy);
-      if (fc.x < 0.0 || fc.y < 0.0 || fc.x >= COLS * 4.0 || fc.y >= ROWS * 4.0) continue;
-      vec2 cc = G0 + (fc + 0.5) * FINE;
-      float covR = cellCoverage(uLogoR, cc), covP = cellCoverage(uLogoP, cc);
-      float nR = nearCoverage(uLogoR, cc), nP = nearCoverage(uLogoP, cc);
-      float h1 = h21(fc * 1.73 + 11.0), h2 = h21(fc * 2.31 + 5.0), h3 = h21(fc * 0.97 + 29.0);
-      float order = 0.55 * h1 + 0.45 * vnoise(fc * 0.13 + 2.0);
-      float tFront = frontTime(cc.x);
+  // ---------------- logo pigment ----------------
+  if (mAny > 0.002) {
+    float rim = max(logoRim(uLogoR, p, wobL, mR), logoRim(uLogoP, p, wobL, mP));
+    float dens = (0.80 + 0.30 * (nDens - 0.5) * 2.0) * (1.0 + 0.55 * rim);
+    float tex = (0.76 + 0.48 * grain) * (0.88 + 0.24 * gran) * mix(1.0, 0.6 + 0.8 * step(0.1, speck), 0.3);
 
-      // decoys: sparse pale squares, denser around the letters so the logo hides in them
-      float decoyP = 0.05 + 0.30 * clamp(max(nR, nP) * 2.5, 0.0, 1.0);
-      bool isDecoy = h2 < decoyP;
+    float bR = subBlock(p, fc, kR, nWob);
+    float aR = clamp(mR * bR * dens * tex * 0.80, 0.0, 1.0);
+    // the moving wet front washes any remaining Reducto pigment away
+    aR *= 1.0 - prog;
+    col *= mix(vec3(1.0), RL, aR);
 
-      // --- Reducto ---
-      float appR = ease((t - (2.7 + order * 2.2)) / 0.9);
-      float depR = ease((t - (4.4 + order * 2.8)) / 1.5);
-      float gonR = ease((t - (tFront - 0.9 + h3 * 0.6)) / 0.8);
-      float aLogoR = ss(0.06, 0.75, covR) * appR * mix(0.30, 0.92, depR);
-      float aDecR  = (isDecoy && max(nR, nP) > 0.0) ? appR * mix(0.30, 0.18, depR) * (1.0 - step(0.5, covR)) : 0.0;
-      aLogoR *= 1.0 - gonR; aDecR *= 1.0 - gonR;
-      vec3 hidR = mix(R1, R2, h1);
-      vec3 colR = mix(hidR, mix(RL, R0, h3 * 0.55), depR);
-
-      // --- Ramp: emerges in the wake of the left-to-right front ---
-      float appP = ease((t - (tFront + 0.3 + order * 1.6)) / 0.9);
-      float depP = ease((t - (tFront + 1.4 + order * 2.8)) / 1.5);
-      float aLogoP = ss(0.06, 0.75, covP) * appP * mix(0.34, 0.95, depP);
-      float aDecP  = isDecoy ? appP * mix(0.34, 0.22, depP) * (1.0 - step(0.5, covP)) : 0.0;
-      vec3 hidP = mix(P0, P1, h1);
-      vec3 colP = mix(hidP, mix(PL, vec3(0.40, 0.50, 0.02), h3 * 0.6), depP);
-
-      float aR = max(aLogoR, aDecR), aP = max(aLogoP, aDecP);
-      if (aR + aP < 0.002) continue;
-      vec3 cR = aLogoR >= aDecR ? colR : hidR;
-      vec3 cP = aLogoP >= aDecP ? colP : hidP;
-
-      // square geometry: slightly irregular size/position, grows in from a smaller square
-      float cov = max(covR, covP);
-      float grow = max(appR * (1.0 - gonR), appP);
-      vec2 jit = (vec2(h3, h1) - 0.5) * 1.6;
-      vec2 hs = FINE * 0.5 * mix(0.98, 1.14, h2) * mix(0.55, 1.0, grow) * mix(0.82, 1.0, ss(0.2, 0.8, cov));
-      float d = sdBox(p - cc - jit, hs) + (nWob - 0.5) * 2.0 * 1.3 + (nWob2 - 0.5) * 1.6;
-      float a0 = washAlpha(d, 1.25, 0.45, nDens) * (0.72 + 0.5 * h3);
-      float tex = (0.74 + 0.52 * grain) * (0.86 + 0.28 * gran) * mix(1.0, 0.55 + 0.9 * step(0.12, speck), 0.35);
-
-      float alR = clamp(a0 * tex * aR, 0.0, 1.0) * (1.0 - prog);
-      float alP = clamp(a0 * tex * aP, 0.0, 1.0) * prog;
-      col *= mix(vec3(1.0), cR, alR) * mix(vec3(1.0), cP, alP);
-    }
+    float bP = subBlock(p, fc, kP, nWob);
+    float aP = clamp(mP * bP * dens * tex * 0.95, 0.0, 1.0) * prog;
+    col *= mix(vec3(1.0), PL, aP);
   }
 
   // dithering on pigment only, so empty paper stays pure #FFFFFF

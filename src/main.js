@@ -86,19 +86,19 @@ function maskCanvas(draw) {
 }
 const CX = DESIGN_W / 2, CY = 136 + 360; // centre of the grid
 function wordmark(ctx, text, size, tracking) {
-  ctx.font = `700 ${size}px "Inter Tight"`;
+  ctx.font = `600 ${size}px "Inter Tight"`;
   ctx.letterSpacing = `${tracking}px`;
   ctx.textBaseline = 'alphabetic';
   return ctx.measureText(text).width;
 }
 async function buildLogos() {
-  await document.fonts.load('700 100px "Inter Tight"');
+  await document.fonts.load('600 100px "Inter Tight"');
   const [rMark, pMark] = await Promise.all([svgPath('assets/logos/reducto-mark.svg'), svgPath('assets/logos/ramp-mark.svg')]);
 
   // Reducto: mark + "reducto"
   const reducto = maskCanvas((ctx) => {
-    const size = 250, gap = 48;
-    const tw = wordmark(ctx, 'reducto', size, -6);
+    const size = 190, gap = 40;
+    const tw = wordmark(ctx, 'reducto', size, -7);
     const mh = size * 0.74, mw = rMark.vw * (mh / rMark.vh);
     const x0 = CX - (mw + gap + tw) / 2;
     const base = CY + size * 0.36;
@@ -107,7 +107,7 @@ async function buildLogos() {
   });
   // Ramp: "ramp" + mark
   const ramp = maskCanvas((ctx) => {
-    const size = 280, gap = 44;
+    const size = 210, gap = 36;
     const tw = wordmark(ctx, 'ramp', size, -6);
     const mh = size * 0.74, mw = pMark.vw * (mh / pMark.vh);
     const x0 = CX - (tw + gap + mw) / 2;
